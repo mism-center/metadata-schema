@@ -26,6 +26,7 @@ from .types import (
     IOSpec,
     Publication,
     RelatedResource,
+    Term,
     TestSpec,
 )
 
@@ -64,24 +65,24 @@ class Resource:
 
     # Scientific context
     model_scales: list[str] = dataclasses.field(default_factory=list)
-    organisms: list[str] = dataclasses.field(default_factory=list)  # schema biology.species
-    domains: list[str] = dataclasses.field(default_factory=list)  # schema biology.topic_category
+    organisms: list[Term] = dataclasses.field(default_factory=list)  # schema biology.species
+    domains: list[Term] = dataclasses.field(default_factory=list)  # schema biology.topic_category
     date_published: date | None = None
 
     # Model characterization (schema.md Section A, values only)
-    model_class: list[str] = dataclasses.field(default_factory=list)  # MAMO labels
-    formalism: list[str] = dataclasses.field(default_factory=list)  # MAMO/KISAO labels
+    model_class: list[Term] = dataclasses.field(default_factory=list)  # MAMO terms
+    formalism: list[Term] = dataclasses.field(default_factory=list)  # MAMO/KISAO terms
     determinism: str = "unknown"  # deterministic | stochastic | hybrid | unknown
     time_dynamics: str = "unknown"  # continuous | discrete | event-driven | static | unknown
     spatial: str = "unknown"  # non-spatial | well-mixed | 1D | 2D | 3D | lattice | ...
     multiscale: bool | None = None
 
     # Biology (schema.md model.biology, values only)
-    infectious_agents: list[str] = dataclasses.field(default_factory=list)
-    health_conditions: list[str] = dataclasses.field(default_factory=list)
-    biological_processes: list[str] = dataclasses.field(default_factory=list)
-    molecular_entities: list[str] = dataclasses.field(default_factory=list)
-    proteins_genes: list[str] = dataclasses.field(default_factory=list)
+    infectious_agents: list[Term] = dataclasses.field(default_factory=list)
+    health_conditions: list[Term] = dataclasses.field(default_factory=list)
+    biological_processes: list[Term] = dataclasses.field(default_factory=list)
+    molecular_entities: list[Term] = dataclasses.field(default_factory=list)
+    proteins_genes: list[Term] = dataclasses.field(default_factory=list)
 
     # Location & integrity
     format_tags: list[str] = dataclasses.field(default_factory=list)
@@ -94,9 +95,11 @@ class Resource:
     # repository rather than uploaded. Written once at import; never rewritten
     # by metadata review.
     source_repository: str = ""  # e.g. "biomodels"
-    source_identifier: str = ""  # upstream id, e.g. "BIOMD0000000732"
+    source_identifier: str = ""  # upstream id, e.g. "MODEL1006230055"
     source_url: str = ""  # canonical upstream page
     source_revision: str = ""  # upstream revision, e.g. "6"
+    # other ids upstream gives the same record, e.g. "BIOMD0000000732"
+    source_alternative_identifiers: list[str] = dataclasses.field(default_factory=list)
 
     # Execution-related (conditional: required for model/tool)
     execution_type: ExecutionType | None = None  # schema.md execution.environment_kind

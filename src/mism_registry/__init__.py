@@ -20,6 +20,7 @@ from .errors import (
     ValidationError,
 )
 from .in_memory import InMemoryRegistry
+from .listing import ResourcePage, Visibility
 from .operations import (
     cancel_run,
     complete_run,
@@ -45,15 +46,8 @@ from .protocol import Registry
 from .resource import Resource
 from .run import Run
 from .run_detail import ModelRunDetail, ModelRunSummary
-from .search import (
-    AGGREGATABLE_FIELDS,
-    FILTERABLE_FIELDS,
-    AggBucket,
-    FieldFilter,
-    SearchQuery,
-    SearchResult,
-)
-from .types import Author, IOSlot, IOSpec, Publication, RunEnvironment
+from .types import Author, IOSlot, IOSpec, Publication, RunEnvironment, Term
+from .validation import check_runnable, is_runnable
 
 __all__ = [
     "__version__",
@@ -66,6 +60,7 @@ __all__ = [
     "ImageReviewStatus",
     "EnvBuildStatus",
     # Data model
+    "Term",
     "Author",
     "Publication",
     "IOSlot",
@@ -86,13 +81,9 @@ __all__ = [
     # Protocol & Implementation
     "Registry",
     "InMemoryRegistry",
-    # Search
-    "SearchQuery",
-    "SearchResult",
-    "FieldFilter",
-    "AggBucket",
-    "FILTERABLE_FIELDS",
-    "AGGREGATABLE_FIELDS",
+    # Listing
+    "Visibility",
+    "ResourcePage",
     # Operations
     "register_dataset",
     "register_model",
@@ -113,4 +104,7 @@ __all__ = [
     "get_latest_version",
     "get_version_history",
     "get_model_run_details",
+    # Runnability
+    "check_runnable",
+    "is_runnable",
 ]

@@ -15,7 +15,7 @@ import os
 from datetime import date, datetime, timezone
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,6 +34,7 @@ from mism_registry import (
     Run,
     RunEnvironment,
     RunStatus,
+    Term,
 )
 from mism_registry.backends.postgres import Base, PostgresRegistry
 from mism_registry.errors import (
@@ -41,6 +42,7 @@ from mism_registry.errors import (
     ResourceNotFoundError,
     RunNotFoundError,
 )
+from tests.find_resources_contract import FindResourcesContract
 
 # ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -163,9 +165,9 @@ class TestRegisterAndRetrieve:
                 Publication(title="Model Paper", doi="10.1234/test"),
             ],
             funding=["NIAID U19 AI123456"],
-            organisms=["SARS-CoV-2", "Homo sapiens"],
+            organisms=[Term("SARS-CoV-2", "NCBITaxon:2697049"), Term("Homo sapiens")],
             model_scales=["molecular", "cellular"],
-            domains=["immunology"],
+            domains=[Term("immunology")],
             date_published=date(2026, 1, 15),
             format_tags=["docker", "ml"],
             digest_sha256="abc123",
@@ -191,9 +193,12 @@ class TestRegisterAndRetrieve:
         assert retrieved.publications[0].title == "Model Paper"
         assert retrieved.publications[0].doi == "10.1234/test"
         assert retrieved.funding == ["NIAID U19 AI123456"]
-        assert set(retrieved.organisms) == {"SARS-CoV-2", "Homo sapiens"}
+        assert retrieved.organisms == [
+            Term("SARS-CoV-2", "NCBITaxon:2697049"),
+            Term("Homo sapiens"),
+        ]
         assert set(retrieved.model_scales) == {"molecular", "cellular"}
-        assert retrieved.domains == ["immunology"]
+        assert retrieved.domains == [Term("immunology")]
         assert retrieved.date_published == date(2026, 1, 15)
         assert retrieved.digest_sha256 == "abc123"
         assert retrieved.size_bytes == 1024000
@@ -222,17 +227,18 @@ class TestRegisterAndRetrieve:
         r = _make_model(
             execution_type=ExecutionType.SINGULARITY,
             short_description="short",
-            model_class=["agent-based model"],
-            formalism=["ODE"],
+            model_class=[Term("agent-based model", "MAMO:0000024")],
+            formalism=[Term("ODE")],
             determinism="stochastic",
             time_dynamics="continuous",
             spatial="lattice",
             multiscale=True,
-            infectious_agents=["SARS-CoV-2"],
-            health_conditions=["COVID-19"],
-            biological_processes=["viral entry"],
-            molecular_entities=["ATP"],
-            proteins_genes=["ACE2"],
+            infectious_agents=[Term("SARS-CoV-2", "NCBITaxon:2697049")],
+            health_conditions=[Term("COVID-19", "MONDO:0100096")],
+            biological_processes=[Term("viral entry", "GO:0046718")],
+            molecular_entities=[Term("ATP", "CHEBI:15422")],
+            proteins_genes=[Term("ACE2", "uniprot:Q9BYF1"), Term("TMPRSS2")],
+            source_alternative_identifiers=["BIOMD0000000732"],
             contacts=[Contact(name="Carol", role="maintainer", email="c@x.org")],
             related_resources=[
                 RelatedResource(qualifier="bqmodel:isDerivedFrom", scheme="doi", value="10.9")
@@ -337,7 +343,7 @@ class TestFindResources:
         pg_registry.register_resource(_make_dataset(name="D1", location_uri="s3://d1"))
         pg_registry.register_resource(_make_model(name="M1", location_uri="docker://m1"))
 
-        datasets = pg_registry.find_resources(resource_type=ResourceType.DATASET)
+        datasets = pg_registry.find_resources(resource_type=ResourceType.DATASET).resources
         assert all(r.resource_type == ResourceType.DATASET for r in datasets)
         assert any(r.name == "D1" for r in datasets)
 
@@ -348,18 +354,22 @@ class TestFindResources:
         pg_registry.register_resource(
             _make_dataset(name="D-fasta", location_uri="s3://d-fasta", format_tags=["fasta"])
         )
-        results = pg_registry.find_resources(tags=["csv"])
+        results = pg_registry.find_resources(tags=["csv"]).resources
         assert any(r.name == "D-csv" for r in results)
         assert not any(r.name == "D-fasta" for r in results)
 
     def test_find_by_organisms(self, pg_registry):
         pg_registry.register_resource(
-            _make_dataset(name="D-sars", location_uri="s3://d-sars", organisms=["SARS-CoV-2"])
+            _make_dataset(
+                name="D-sars", location_uri="s3://d-sars", organisms=[Term("SARS-CoV-2")]
+            )
         )
         pg_registry.register_resource(
-            _make_dataset(name="D-human", location_uri="s3://d-human", organisms=["Homo sapiens"])
+            _make_dataset(
+                name="D-human", location_uri="s3://d-human", organisms=[Term("Homo sapiens")]
+            )
         )
-        results = pg_registry.find_resources(organisms=["SARS-CoV-2"])
+        results = pg_registry.find_resources(organisms=["SARS-CoV-2"]).resources
         assert any(r.name == "D-sars" for r in results)
         assert not any(r.name == "D-human" for r in results)
 
@@ -367,7 +377,7 @@ class TestFindResources:
         pg_registry.register_resource(
             _make_dataset(name="D-mol", location_uri="s3://d-mol", model_scales=["molecular"])
         )
-        results = pg_registry.find_resources(scales=["molecular"])
+        results = pg_registry.find_resources(scales=["molecular"]).resources
         assert any(r.name == "D-mol" for r in results)
 
     def test_find_by_name_contains(self, pg_registry):
@@ -377,7 +387,7 @@ class TestFindResources:
         pg_registry.register_resource(
             _make_dataset(name="Gene Expression", location_uri="s3://gene")
         )
-        results = pg_registry.find_resources(name_contains="spike")
+        results = pg_registry.find_resources(name_contains="spike").resources
         assert any(r.name == "Spike Protein Data" for r in results)
         assert not any(r.name == "Gene Expression" for r in results)
 
@@ -388,18 +398,18 @@ class TestFindResources:
         pg_registry.register_resource(
             _make_dataset(name="D-bob", location_uri="s3://d-bob", owner="bob")
         )
-        results = pg_registry.find_resources(owner="alice")
+        results = pg_registry.find_resources(owner="alice").resources
         assert any(r.name == "D-alice" for r in results)
         assert not any(r.name == "D-bob" for r in results)
 
     def test_find_no_matches(self, pg_registry):
-        results = pg_registry.find_resources(tags=["nonexistent-tag-xyz"])
+        results = pg_registry.find_resources(tags=["nonexistent-tag-xyz"]).resources
         assert results == []
 
     def test_find_all_no_filters(self, pg_registry):
         pg_registry.register_resource(_make_dataset(name="DA-all", location_uri="s3://da-all"))
         pg_registry.register_resource(_make_model(name="MA-all", location_uri="docker://ma-all"))
-        results = pg_registry.find_resources()
+        results = pg_registry.find_resources().resources
         names = {r.name for r in results}
         assert "DA-all" in names
         assert "MA-all" in names
@@ -437,11 +447,46 @@ class TestFindResources:
             resource_type=ResourceType.DATASET,
             tags=["csv"],
             owner="combo-owner",
-        )
+        ).resources
         names = {r.name for r in results}
         assert "D-combo-match" in names
         assert "D-combo-wrong-tag" not in names
         assert "D-combo-wrong-owner" not in names
+
+
+class TestFindResourcesContract(FindResourcesContract):
+    @pytest.fixture()
+    def reg(self, pg_registry):
+        return pg_registry
+
+
+class TestFindResourcesQueries:
+    @pytest.fixture()
+    def statements(self, pg_session):
+        seen: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            seen.append(statement)
+
+        connection = pg_session.connection()
+        event.listen(connection, "before_cursor_execute", record)
+        yield seen
+        event.remove(connection, "before_cursor_execute", record)
+
+    def test_no_count_query_without_limit(self, pg_registry, statements):
+        pg_registry.register_resource(_make_model())
+        statements.clear()
+        page = pg_registry.find_resources()
+        assert page.total == 1
+        assert len(statements) == 1
+        assert "count(" not in statements[0].lower()
+
+    def test_one_count_query_with_limit(self, pg_registry, statements):
+        pg_registry.register_resource(_make_model())
+        statements.clear()
+        pg_registry.find_resources(limit=10)
+        assert len(statements) == 2
+        assert sum("count(" in s.lower() for s in statements) == 1
 
 
 # ── Test: Source provenance ──────────────────────────────────────────
@@ -462,7 +507,7 @@ def _make_imported(name: str, identifier: str, revision: str = "1", **kwargs) ->
 class TestSourceProvenance:
     def test_round_trips_all_four_fields(self, pg_registry):
         pg_registry.register_resource(_make_imported("Imported", "BIOMD0000000732", revision="6"))
-        (found,) = pg_registry.find_resources(source_identifiers=["BIOMD0000000732"])
+        (found,) = pg_registry.find_resources(source_identifiers=["BIOMD0000000732"]).resources
         assert found.source_repository == "biomodels"
         assert found.source_identifier == "BIOMD0000000732"
         assert found.source_url == "https://www.ebi.ac.uk/biomodels/BIOMD0000000732"
@@ -470,7 +515,7 @@ class TestSourceProvenance:
 
     def test_uploaded_resources_have_empty_provenance(self, pg_registry):
         pg_registry.register_resource(_make_model(name="Uploaded", location_uri="docker://up"))
-        (found,) = pg_registry.find_resources(name_contains="Uploaded")
+        (found,) = pg_registry.find_resources(name_contains="Uploaded").resources
         assert found.source_repository == ""
         assert found.source_identifier == ""
         assert found.source_url == ""
@@ -483,7 +528,7 @@ class TestSourceProvenance:
         results = pg_registry.find_resources(
             source_repository="biomodels",
             source_identifiers=["BIOMD0000000001", "BIOMD0000000003"],
-        )
+        ).resources
         assert {r.source_identifier for r in results} == {
             "BIOMD0000000001",
             "BIOMD0000000003",
@@ -497,18 +542,18 @@ class TestSourceProvenance:
             pg_registry.find_resources(
                 source_repository="biomodels",
                 source_identifiers=["BIOMD0000000009"],
-            )
+            ).resources
             == []
         )
 
     def test_empty_identifier_list_matches_nothing(self, pg_registry):
         pg_registry.register_resource(_make_imported("Any", "BIOMD0000000010"))
-        assert pg_registry.find_resources(source_identifiers=[]) == []
+        assert pg_registry.find_resources(source_identifiers=[]).resources == []
 
     def test_find_excludes_uploaded_resources(self, pg_registry):
         """Uploads all share ('', '') — the repository filter must not match them."""
         pg_registry.register_resource(_make_model(name="Plain", location_uri="docker://plain"))
-        assert pg_registry.find_resources(source_repository="biomodels") == []
+        assert pg_registry.find_resources(source_repository="biomodels").resources == []
 
     def test_two_unapproved_imports_of_one_model_coexist(self, pg_registry):
         """An in-flight import is per-user working state, not a claim on the model.
@@ -519,7 +564,7 @@ class TestSourceProvenance:
         pg_registry.register_resource(_make_imported("Mine", "BIOMD0000000732", revision="6"))
         pg_registry.register_resource(_make_imported("Theirs", "BIOMD0000000732", revision="6"))
 
-        results = pg_registry.find_resources(source_identifiers=["BIOMD0000000732"])
+        results = pg_registry.find_resources(source_identifiers=["BIOMD0000000732"]).resources
         assert {r.name for r in results} == {"Mine", "Theirs"}
 
     def test_same_identifier_violates_unique_index_once_approved(self, pg_registry, pg_session):
@@ -584,70 +629,14 @@ class TestSourceProvenance:
         pg_registry.register_resource(
             _make_imported("PMR copy", "BIOMD0000000732", source_repository="pmr")
         )
-        results = pg_registry.find_resources(source_identifiers=["BIOMD0000000732"])
+        results = pg_registry.find_resources(source_identifiers=["BIOMD0000000732"]).resources
         assert {r.source_repository for r in results} == {"biomodels", "pmr"}
 
     def test_multiple_uploads_do_not_collide(self, pg_registry):
         """The <> '' predicate must keep empty-provenance rows out of the index."""
         pg_registry.register_resource(_make_model(name="U1", location_uri="docker://u1"))
         pg_registry.register_resource(_make_model(name="U2", location_uri="docker://u2"))
-        assert len(pg_registry.find_resources(name_contains="U")) >= 2
-
-
-# ── Test: Search Resources (structured filters) ──────────────────────
-
-
-class TestSearchResourcesImageReviewFilter:
-    """Exercises search_resources() end-to-end for image_review_status —
-    the actual query path a future 'pending image review' endpoint depends
-    on, not just the static FILTERABLE_FIELDS/_FILTER_COLUMN_MAP consistency
-    checked in test_search_fields.py."""
-
-    def test_filters_by_pending_image_check(self, pg_registry):
-        from mism_registry.search import FieldFilter, SearchQuery
-
-        pending = _make_model(name="Pending Model", location_uri="docker://pending")
-        pending.image_review_status = ImageReviewStatus.PENDING_IMAGE_CHECK
-        pg_registry.register_resource(pending)
-
-        approved = _make_model(name="Approved Model", location_uri="docker://approved")
-        approved.image_review_status = ImageReviewStatus.IMAGE_APPROVED
-        pg_registry.register_resource(approved)
-
-        result = pg_registry.search_resources(
-            SearchQuery(
-                filters=(
-                    FieldFilter(field="image_review_status", op="eq", value="pending_image_check"),
-                ),
-            )
-        )
-
-        names = {r.name for r in result.resources}
-        assert names == {"Pending Model"}
-        assert result.total == 1
-
-    def test_aggregates_by_image_review_status(self, pg_registry):
-        from mism_registry.search import FieldFilter, SearchQuery
-
-        for status in (
-            ImageReviewStatus.PENDING_IMAGE_CHECK,
-            ImageReviewStatus.PENDING_IMAGE_CHECK,
-            ImageReviewStatus.IMAGE_APPROVED,
-        ):
-            m = _make_model(name=f"Model-{status.value}-{id(object())}")
-            m.image_review_status = status
-            pg_registry.register_resource(m)
-
-        result = pg_registry.search_resources(
-            SearchQuery(
-                filters=(FieldFilter(field="resource_type", op="eq", value="model"),),
-                agg_fields=("image_review_status",),
-            )
-        )
-
-        buckets = {b.key: b.count for b in result.aggs["image_review_status"]}
-        assert buckets.get("pending_image_check") == 2
-        assert buckets.get("image_approved") == 1
+        assert len(pg_registry.find_resources(name_contains="U").resources) >= 2
 
 
 # ── Test: Update Resource ────────────────────────────────────────────
@@ -1165,7 +1154,7 @@ class TestEdgeCases:
 
         # Also verify it's not returned as ACTIVE in a status-implied search
         # (find_resources has no status filter, but we can confirm the field)
-        all_resources = pg_registry.find_resources()
+        all_resources = pg_registry.find_resources().resources
         match = next((x for x in all_resources if x.id == r.id), None)
         assert match is not None
         assert match.version_status == ResourceVersionStatus.ARCHIVED

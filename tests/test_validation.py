@@ -22,6 +22,8 @@ from mism_registry.errors import (
 from mism_registry.types import Container
 from mism_registry.validation import (
     check_iospec_handshake,
+    check_runnable,
+    is_runnable,
     normalize_tags,
     validate_execution_fields,
     validate_image_approved_if_shipped,
@@ -137,6 +139,88 @@ class TestValidateResourceIsExecutable:
         r = Resource(name="test", resource_type=ResourceType.MODEL, location_uri="s3://x")
         with pytest.raises(ValidationError, match="not executable"):
             validate_resource_is_executable(r)
+
+
+def _runnable(**overrides) -> Resource:
+    fields = {
+        "name": "test",
+        "resource_type": ResourceType.MODEL,
+        "location_uri": "s3://x",
+        "execution_type": ExecutionType.DOCKER,
+        "env_build_status": EnvBuildStatus.RUNNABLE,
+        "registration_status": _RS.APPROVED,
+        "containers": [Container(kind="docker", file="Dockerfile")],
+        "image_review_status": _I.IMAGE_APPROVED,
+    }
+    fields.update(overrides)
+    return Resource(**fields)
+
+
+class TestCheckRunnable:
+    def test_runnable_model_passes(self):
+        check_runnable(_runnable())
+        assert is_runnable(_runnable())
+
+    def test_tool_passes(self):
+        assert is_runnable(_runnable(resource_type=ResourceType.TOOL))
+
+    def test_no_container_needs_no_image_approval(self):
+        assert is_runnable(_runnable(containers=[], image_review_status=_I.NOT_APPLICABLE))
+
+    @pytest.mark.parametrize(
+        ("overrides", "message"),
+        [
+            ({"resource_type": ResourceType.DATASET}, "not a model or tool"),
+            ({"version_status": ResourceVersionStatus.SUPERSEDED}, "expected 'active'"),
+            ({"version_status": ResourceVersionStatus.ARCHIVED}, "expected 'active'"),
+            ({"execution_type": None}, "no execution_type"),
+            ({"env_build_status": EnvBuildStatus.BUILDING}, "expected 'runnable'"),
+            ({"env_build_status": EnvBuildStatus.BUILD_FAILED}, "expected 'runnable'"),
+            ({"registration_status": _RS.PENDING_REVIEW}, "expected 'approved'"),
+            ({"registration_status": _RS.REJECTED}, "expected 'approved'"),
+            ({"image_review_status": _I.PENDING_IMAGE_CHECK}, "expected 'image_approved'"),
+            ({"image_review_status": _I.IMAGE_REJECTED}, "expected 'image_approved'"),
+        ],
+    )
+    def test_each_gate_fails_alone(self, overrides, message):
+        resource = _runnable(**overrides)
+        with pytest.raises(ValidationError, match=message):
+            check_runnable(resource)
+        assert not is_runnable(resource)
+
+    @pytest.mark.parametrize(
+        ("earlier", "later", "message"),
+        [
+            (
+                {"resource_type": ResourceType.DATASET},
+                {"version_status": ResourceVersionStatus.ARCHIVED},
+                "not a model or tool",
+            ),
+            (
+                {"version_status": ResourceVersionStatus.ARCHIVED},
+                {"execution_type": None},
+                "expected 'active'",
+            ),
+            (
+                {"execution_type": None},
+                {"env_build_status": EnvBuildStatus.BUILDING},
+                "no execution_type",
+            ),
+            (
+                {"env_build_status": EnvBuildStatus.BUILDING},
+                {"registration_status": _RS.PENDING_REVIEW},
+                "expected 'runnable'",
+            ),
+            (
+                {"registration_status": _RS.PENDING_REVIEW},
+                {"image_review_status": _I.PENDING_IMAGE_CHECK},
+                "expected 'approved'",
+            ),
+        ],
+    )
+    def test_first_failing_gate_wins(self, earlier, later, message):
+        with pytest.raises(ValidationError, match=message):
+            check_runnable(_runnable(**earlier, **later))
 
 
 class TestValidateResourceIsActive:

@@ -16,21 +16,21 @@ from .enums import (
     RunStatus,
 )
 from .errors import ValidationError
+from .listing import ResourcePage, Visibility
 from .protocol import Registry
 from .resource import Resource
 from .run import Run
 from .run_detail import ModelRunSummary
-from .types import Author, Container, EntryPoint, IOSpec, Publication, RunEnvironment
+from .types import Author, Container, EntryPoint, IOSpec, Publication, RunEnvironment, Term
 from .validation import (
     check_iospec_handshake,
+    check_runnable,
     validate_env_build_status_transition,
     validate_execution_fields,
-    validate_image_approved_if_shipped,
     validate_image_review_status_transition,
     validate_registration_approved,
     validate_registration_status_transition,
     validate_resource_is_active,
-    validate_resource_is_executable,
     validate_resource_required_fields,
     validate_run_arguments,
     validate_run_status_transition,
@@ -61,8 +61,8 @@ def register_dataset(
     funding: list[str] | None = None,
     # Scientific context
     model_scales: list[str] | None = None,
-    organisms: list[str] | None = None,
-    domains: list[str] | None = None,
+    organisms: list[Term] | None = None,
+    domains: list[Term] | None = None,
     date_published: date | None = None,
 ) -> Resource:
     """Register a dataset resource."""
@@ -118,6 +118,7 @@ def register_model(
     source_identifier: str = "",
     source_url: str = "",
     source_revision: str = "",
+    source_alternative_identifiers: list[str] | None = None,
     # Authorship & attribution
     authors: list[Author] | None = None,
     organization: str = "",
@@ -126,8 +127,8 @@ def register_model(
     funding: list[str] | None = None,
     # Scientific context
     model_scales: list[str] | None = None,
-    organisms: list[str] | None = None,
-    domains: list[str] | None = None,
+    organisms: list[Term] | None = None,
+    domains: list[Term] | None = None,
     date_published: date | None = None,
 ) -> Resource:
     """Register a model or tool resource."""
@@ -153,6 +154,7 @@ def register_model(
         source_identifier=source_identifier,
         source_url=source_url,
         source_revision=source_revision,
+        source_alternative_identifiers=source_alternative_identifiers or [],
         owner=owner,
         metadata=metadata or {},
         authors=authors or [],
@@ -374,17 +376,7 @@ def prepare_run(
     denormalized onto the run for reproducibility.
     """
     model = registry.get_resource(model_id)
-    if model.resource_type not in (ResourceType.MODEL, ResourceType.TOOL):
-        raise ValidationError(
-            f"Resource '{model_id}' is a {model.resource_type.value}, not a model or tool"
-        )
-    validate_resource_is_active(model)
-    # Executability gate: a null execution_type declares the model non-executable.
-    validate_resource_is_executable(model)
-    # Registration gate: only approved models are executable.
-    validate_registration_approved(model)
-    # Image-check gate: if a container recipe is shipped, its image must be approved.
-    validate_image_approved_if_shipped(model)
+    check_runnable(model)
 
     entrypoint = None
     arguments = arguments or {}
@@ -502,21 +494,45 @@ def cancel_run(
 def find_resources(
     registry: Registry,
     *,
+    ids: list[str] | None = None,
     resource_type: ResourceType | None = None,
     tags: list[str] | None = None,
     owner: str | None = None,
     name_contains: str | None = None,
     organisms: list[str] | None = None,
     scales: list[str] | None = None,
-) -> list[Resource]:
-    """Search resources by type, tags, owner, name substring, organisms, or scales."""
+    domains: list[str] | None = None,
+    version_status: ResourceVersionStatus | None = None,
+    registration_status: ResourceRegistrationStatus | None = None,
+    image_review_status: ImageReviewStatus | None = None,
+    date_published_after: date | None = None,
+    date_published_before: date | None = None,
+    source_repository: str | None = None,
+    source_identifiers: list[str] | None = None,
+    visible_to: Visibility | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> ResourcePage:
+    """List resources; semantics as :meth:`Registry.find_resources`."""
     return registry.find_resources(
+        ids=ids,
         resource_type=resource_type,
         tags=tags,
         owner=owner,
         name_contains=name_contains,
         organisms=organisms,
         scales=scales,
+        domains=domains,
+        version_status=version_status,
+        registration_status=registration_status,
+        image_review_status=image_review_status,
+        date_published_after=date_published_after,
+        date_published_before=date_published_before,
+        source_repository=source_repository,
+        source_identifiers=source_identifiers,
+        visible_to=visible_to,
+        limit=limit,
+        offset=offset,
     )
 
 

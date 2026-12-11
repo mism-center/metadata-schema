@@ -1,4 +1,4 @@
-"""Value objects: Author, Publication, IOSlot, IOSpec, RunEnvironment."""
+"""Value objects: Term, Author, Publication, IOSlot, IOSpec, RunEnvironment."""
 
 from __future__ import annotations
 
@@ -6,6 +6,14 @@ import dataclasses
 import re
 import shlex
 from typing import Any
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Term:
+    """A controlled-vocabulary value: display label plus its CURIE when known."""
+
+    label: str
+    curie: str | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)

@@ -5,11 +5,27 @@ from __future__ import annotations
 import copy
 from datetime import date
 
-from .enums import ResourceType, ResourceVersionStatus, RunStatus
+from .enums import (
+    ImageReviewStatus,
+    ResourceRegistrationStatus,
+    ResourceType,
+    ResourceVersionStatus,
+    RunStatus,
+)
 from .errors import DuplicateResourceError, ResourceNotFoundError, RunNotFoundError
+from .listing import ResourcePage, Visibility
 from .resource import Resource
 from .run import Run
 from .run_detail import ModelRunDetail, ModelRunSummary
+
+
+def _is_visible(resource: Resource, visible_to: Visibility) -> bool:
+    return (
+        resource.registration_status == ResourceRegistrationStatus.APPROVED
+        or (bool(visible_to.owner) and resource.owner == visible_to.owner)
+        or resource.registration_status in visible_to.registration_statuses
+        or resource.image_review_status in visible_to.image_review_statuses
+    )
 
 
 class InMemoryRegistry:
@@ -45,6 +61,7 @@ class InMemoryRegistry:
     def find_resources(
         self,
         *,
+        ids: list[str] | None = None,
         resource_type: ResourceType | None = None,
         tags: list[str] | None = None,
         owner: str | None = None,
@@ -53,12 +70,20 @@ class InMemoryRegistry:
         scales: list[str] | None = None,
         domains: list[str] | None = None,
         version_status: ResourceVersionStatus | None = None,
+        registration_status: ResourceRegistrationStatus | None = None,
+        image_review_status: ImageReviewStatus | None = None,
         date_published_after: date | None = None,
         date_published_before: date | None = None,
         source_repository: str | None = None,
         source_identifiers: list[str] | None = None,
-    ) -> list[Resource]:
+        visible_to: Visibility | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> ResourcePage:
         results = list(self._resources.values())
+        if ids is not None:
+            wanted_ids = set(ids)
+            results = [r for r in results if r.id in wanted_ids]
         if resource_type is not None:
             results = [r for r in results if r.resource_type == resource_type]
         if tags is not None:
@@ -70,18 +95,22 @@ class InMemoryRegistry:
             needle = name_contains.lower()
             results = [r for r in results if needle in r.name.lower()]
         if organisms is not None:
-            org_set = {o.lower() for o in organisms}
-            results = [r for r in results if org_set.issubset({o.lower() for o in r.organisms})]
+            wanted_organisms = set(organisms)
+            results = [r for r in results if wanted_organisms & {t.label for t in r.organisms}]
         if scales is not None:
             scale_set = {s.lower() for s in scales}
             results = [
                 r for r in results if scale_set.issubset({s.lower() for s in r.model_scales})
             ]
         if domains is not None:
-            domain_set = {d.lower() for d in domains}
-            results = [r for r in results if domain_set.issubset({d.lower() for d in r.domains})]
+            wanted_domains = set(domains)
+            results = [r for r in results if wanted_domains & {t.label for t in r.domains}]
         if version_status is not None:
             results = [r for r in results if r.version_status == version_status]
+        if registration_status is not None:
+            results = [r for r in results if r.registration_status == registration_status]
+        if image_review_status is not None:
+            results = [r for r in results if r.image_review_status == image_review_status]
         if date_published_after is not None:
             results = [
                 r
@@ -95,13 +124,23 @@ class InMemoryRegistry:
                 if r.date_published is not None and r.date_published <= date_published_before
             ]
         # Exact match, mirroring the Postgres backend's `==` / `IN` — upstream
-        # identifiers are case-significant, unlike the vocabulary filters above.
+        # identifiers are case-significant, unlike the tag and scale filters above.
         if source_repository is not None:
             results = [r for r in results if r.source_repository == source_repository]
         if source_identifiers is not None:
             wanted = set(source_identifiers)
-            results = [r for r in results if r.source_identifier in wanted]
-        return [copy.deepcopy(r) for r in results]
+            results = [
+                r
+                for r in results
+                if r.source_identifier in wanted
+                or wanted.intersection(r.source_alternative_identifiers)
+            ]
+        if visible_to is not None:
+            results = [r for r in results if _is_visible(r, visible_to)]
+        results.sort(key=lambda r: (r.created_at, r.id), reverse=True)
+        end = None if limit is None else offset + limit
+        page = [copy.deepcopy(r) for r in results[offset:end]]
+        return ResourcePage(total=len(page) if limit is None else len(results), resources=page)
 
     def update_resource(self, resource: Resource) -> Resource:
         if resource.id not in self._resources:

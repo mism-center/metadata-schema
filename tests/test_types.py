@@ -1,11 +1,29 @@
-"""Tests for Author, Publication, IOSlot, IOSpec, RunEnvironment."""
+"""Tests for Term, Author, Publication, IOSlot, IOSpec, RunEnvironment."""
 
 import dataclasses
 
 import pytest
 
-from mism_registry import IOSlot, IOSpec, RunEnvironment
+from mism_registry import IOSlot, IOSpec, RunEnvironment, Term
 from mism_registry.types import Author, Container, Publication
+
+
+class TestTerm:
+    def test_curie_defaults_to_none(self):
+        assert Term("Homo sapiens") == Term(label="Homo sapiens", curie=None)
+
+    def test_with_curie(self):
+        t = Term("Homo sapiens", "NCBITaxon:9606")
+        assert t.label == "Homo sapiens"
+        assert t.curie == "NCBITaxon:9606"
+
+    def test_frozen(self):
+        t = Term("Homo sapiens")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            t.label = "other"  # type: ignore[misc]
+
+    def test_hashable(self):
+        assert len({Term("a"), Term("a"), Term("a", "X:1")}) == 2
 
 
 class TestAuthor:

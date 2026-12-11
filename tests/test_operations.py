@@ -16,6 +16,8 @@ from mism_registry import (
     ResourceVersionStatus,
     RunEnvironment,
     RunStatus,
+    Term,
+    Visibility,
     cancel_run,
     complete_run,
     create_new_version,
@@ -130,6 +132,21 @@ class TestRegisterModel:
         )
         assert r.resource_type == ResourceType.TOOL
 
+    def test_source_provenance_is_stored(self, registry: InMemoryRegistry):
+        r = register_model(
+            registry,
+            name="Imported",
+            location_uri="irods:///pending",
+            execution_type=None,
+            io_spec=IOSpec(),
+            source_repository="biomodels",
+            source_identifier="MODEL1006230055",
+            source_alternative_identifiers=["BIOMD0000000732"],
+        )
+        stored = registry.get_resource(r.id)
+        assert stored.source_identifier == "MODEL1006230055"
+        assert stored.source_alternative_identifiers == ["BIOMD0000000732"]
+
     def test_dataset_type_rejected(self, registry: InMemoryRegistry):
         with pytest.raises(ValidationError, match="MODEL or TOOL"):
             register_model(
@@ -149,7 +166,7 @@ class TestCreateNewVersion:
             location_uri="s3://v1",
             version="1.0",
             owner="alice",
-            organisms=["SARS-CoV-2"],
+            organisms=[Term("SARS-CoV-2", "NCBITaxon:2697049")],
         )
         new = create_new_version(
             registry,
@@ -164,7 +181,7 @@ class TestCreateNewVersion:
         assert new.version_status == ResourceVersionStatus.ACTIVE
         # Carries forward inherited fields
         assert new.owner == "alice"
-        assert new.organisms == ["SARS-CoV-2"]
+        assert new.organisms == [Term("SARS-CoV-2", "NCBITaxon:2697049")]
 
         # Original is now superseded
         updated_original = registry.get_resource(original.id)
@@ -539,8 +556,16 @@ class TestDiscovery:
     def test_find_resources_delegates(self, registry: InMemoryRegistry):
         register_dataset(registry, name="d1", location_uri="s3://a")
         register_dataset(registry, name="d2", location_uri="s3://b", format_tags=["csv"])
-        results = find_resources(registry, tags=["csv"])
+        results = find_resources(registry, tags=["csv"]).resources
         assert len(results) == 1
+
+    def test_find_resources_passes_paging_and_visibility(self, registry: InMemoryRegistry):
+        for name in ("d1", "d2", "d3"):
+            register_dataset(registry, name=name, location_uri=f"s3://{name}", owner="alice")
+        page = find_resources(registry, visible_to=Visibility(owner="alice"), limit=2, offset=2)
+        assert len(page.resources) == 1
+        assert page.total == 3
+        assert find_resources(registry, visible_to=Visibility()).resources == []
 
     def test_find_runs_delegates(self, registry: InMemoryRegistry, sample_dataset, sample_model):
         prepare_run(

@@ -96,7 +96,7 @@ and trust the data:
 
 ```python
 from datetime import date
-from mism_registry import Author, Publication, register_dataset
+from mism_registry import Author, Publication, Term, register_dataset
 
 dataset = register_dataset(
     registry,
@@ -120,9 +120,9 @@ dataset = register_dataset(
     ],
     funding=["NIAID U19 AI123456"],
     # Scientific context
-    organisms=["SARS-CoV-2"],
+    organisms=[Term("SARS-CoV-2")],
     model_scales=["molecular"],
-    domains=["structural-biology", "immunology"],
+    domains=[Term("structural-biology"), Term("immunology")],
     # Integrity & provenance
     version="1.0",
     digest_sha256="a1b2c3d4e5f6...",
@@ -140,7 +140,7 @@ Models are executable resources. They require an `execution_type` so the
 platform knows how to run them.
 
 ```python
-from mism_registry import ExecutionType, IOSlot, IOSpec, register_model
+from mism_registry import ExecutionType, IOSlot, IOSpec, Term, register_model
 
 model = register_model(
     registry,
@@ -157,7 +157,7 @@ model = register_model(
             IOSlot(name="escape_panel", tags=("csv", "escape-mutations")),
         ),
     ),
-    organisms=["SARS-CoV-2", "Homo sapiens"],
+    organisms=[Term("SARS-CoV-2"), Term("Homo sapiens")],
 )
 ```
 
@@ -218,7 +218,10 @@ REGISTERED ──> RUNNING ──> COMPLETED
 
 `prepare_run` creates a run in `REGISTERED` status. It validates that:
 
-- The model exists and is **active**
+- The model exists and passes `check_runnable`: it is a model or tool, is
+  **active**, has an `execution_type` and a `RUNNABLE` environment build, is
+  **approved**, and, if it ships a container recipe, has an approved image.
+  `is_runnable(model)` returns the same verdict as a bool.
 - All input resources exist and are **active**
 - Input tags satisfy the model's IOSpec (if one is declared)
 
@@ -337,35 +340,36 @@ are allowed.
 ### Search Resources
 
 `find_resources` supports several filters. When you combine them they use
-**AND** logic (all conditions must match):
+**AND** logic (all conditions must match). It returns a `ResourcePage` whose
+`.resources` are the matches, newest first:
 
 ```python
 from mism_registry import find_resources, ResourceType
 
 # Everything in the registry
-all_resources = find_resources(registry)
+all_resources = find_resources(registry).resources
 
 # All datasets
-datasets = find_resources(registry, resource_type=ResourceType.DATASET)
+datasets = find_resources(registry, resource_type=ResourceType.DATASET).resources
 
 # Datasets tagged with "fasta" (resource must have ALL listed tags)
 fasta_data = find_resources(
     registry,
     resource_type=ResourceType.DATASET,
     tags=["fasta"],
-)
+).resources
 
-# Resources about SARS-CoV-2 (must match at least ONE listed organism)
-sars = find_resources(registry, organisms=["SARS-CoV-2"])
+# Resources about SARS-CoV-2 (must match at least ONE listed organism label)
+sars = find_resources(registry, organisms=["SARS-CoV-2"]).resources
 
 # Molecular-scale resources
-molecular = find_resources(registry, scales=["molecular"])
+molecular = find_resources(registry, scales=["molecular"]).resources
 
 # Search by name (case-insensitive substring match)
-spike = find_resources(registry, name_contains="spike")
+spike = find_resources(registry, name_contains="spike").resources
 
 # By owner
-team_data = find_resources(registry, owner="team-alpha@niaid.nih.gov")
+team_data = find_resources(registry, owner="team-alpha@niaid.nih.gov").resources
 
 # Combine everything
 results = find_resources(
@@ -375,7 +379,11 @@ results = find_resources(
     organisms=["SARS-CoV-2"],
     scales=["molecular"],
     owner="team-alpha@niaid.nih.gov",
-)
+).resources
+
+# One page of 25; total counts every match
+page = find_resources(registry, resource_type=ResourceType.DATASET, limit=25, offset=0)
+print(page.total, len(page.resources))
 ```
 
 ### Search Runs

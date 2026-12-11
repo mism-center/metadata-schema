@@ -12,7 +12,7 @@ from mism_registry import (
     ResourceType,
     ResourceVersionStatus,
 )
-from mism_registry.types import Author, Publication
+from mism_registry.types import Author, Publication, Term
 
 
 class TestResource:
@@ -68,6 +68,7 @@ class TestResource:
         assert r.source_identifier == ""
         assert r.source_url == ""
         assert r.source_revision == ""
+        assert r.source_alternative_identifiers == []
         assert r.owner == ""
         assert r.metadata == {}
         # Authorship
@@ -171,13 +172,13 @@ class TestResource:
             resource_type=ResourceType.DATASET,
             location_uri="s3://x",
             model_scales=["molecular", "cellular"],
-            organisms=["SARS-CoV-2", "Homo sapiens"],
-            domains=["structural-biology", "immunology"],
+            organisms=[Term("SARS-CoV-2", "NCBITaxon:2697049"), Term("Homo sapiens")],
+            domains=[Term("structural-biology"), Term("immunology")],
             date_published=date(2026, 1, 15),
         )
         assert r.model_scales == ["molecular", "cellular"]
-        assert r.organisms == ["SARS-CoV-2", "Homo sapiens"]
-        assert r.domains == ["structural-biology", "immunology"]
+        assert r.organisms == [Term("SARS-CoV-2", "NCBITaxon:2697049"), Term("Homo sapiens")]
+        assert r.domains == [Term("structural-biology"), Term("immunology")]
         assert r.date_published == date(2026, 1, 15)
 
     def test_versioning_fields(self):

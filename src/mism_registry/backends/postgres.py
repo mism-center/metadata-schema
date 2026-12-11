@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
-    Column,
+    ColumnElement,
     Date,
     DateTime,
     Enum,
@@ -35,12 +35,13 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    false,
     func,
-    literal_column,
+    or_,
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -63,10 +64,10 @@ from mism_registry.errors import (
     ResourceNotFoundError,
     RunNotFoundError,
 )
+from mism_registry.listing import ResourcePage, Visibility
 from mism_registry.resource import Resource
 from mism_registry.run import Run
 from mism_registry.run_detail import ModelRunDetail, ModelRunSummary
-from mism_registry.search import SearchQuery, SearchResult
 from mism_registry.types import (
     Argument,
     Author,
@@ -86,6 +87,7 @@ from mism_registry.types import (
     Publication,
     RelatedResource,
     RunEnvironment,
+    Term,
     TestSpec,
 )
 
@@ -162,24 +164,24 @@ class ResourceModel(Base):
 
     # Scientific context
     model_scales: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    organisms: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    domains: Mapped[list] = mapped_column(ARRAY(String), default=list)
+    organisms: Mapped[Any] = mapped_column(JSONB, default=list)
+    domains: Mapped[Any] = mapped_column(JSONB, default=list)
     date_published: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     # Model characterization (schema.md Section A)
-    model_class: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    formalism: Mapped[list] = mapped_column(ARRAY(String), default=list)
+    model_class: Mapped[Any] = mapped_column(JSONB, default=list)
+    formalism: Mapped[Any] = mapped_column(JSONB, default=list)
     determinism: Mapped[str] = mapped_column(String(50), default="unknown")
     time_dynamics: Mapped[str] = mapped_column(String(50), default="unknown")
     spatial: Mapped[str] = mapped_column(String(50), default="unknown")
     multiscale: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     # Biology (schema.md model.biology)
-    infectious_agents: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    health_conditions: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    biological_processes: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    molecular_entities: Mapped[list] = mapped_column(ARRAY(String), default=list)
-    proteins_genes: Mapped[list] = mapped_column(ARRAY(String), default=list)
+    infectious_agents: Mapped[Any] = mapped_column(JSONB, default=list)
+    health_conditions: Mapped[Any] = mapped_column(JSONB, default=list)
+    biological_processes: Mapped[Any] = mapped_column(JSONB, default=list)
+    molecular_entities: Mapped[Any] = mapped_column(JSONB, default=list)
+    proteins_genes: Mapped[Any] = mapped_column(JSONB, default=list)
 
     # Location & integrity
     format_tags: Mapped[list] = mapped_column(ARRAY(String), default=list)
@@ -193,6 +195,7 @@ class ResourceModel(Base):
     source_identifier: Mapped[str] = mapped_column(String(255), default="")
     source_url: Mapped[str] = mapped_column(Text, default="")
     source_revision: Mapped[str] = mapped_column(String(100), default="")
+    source_alternative_identifiers: Mapped[list] = mapped_column(ARRAY(Text), default=list)
 
     # Execution (model/tool only)
     execution_type: Mapped[ExecutionType | None] = mapped_column(
@@ -257,9 +260,6 @@ class ResourceModel(Base):
         onupdate=func.now(),
     )
 
-    # Full-text search (populated by DB trigger, not by application code)
-    search_vector = Column(TSVECTOR, nullable=True)
-
     __table_args__ = (
         Index("ix_resources_resource_type", "resource_type"),
         Index("ix_resources_version_status", "version_status"),
@@ -268,9 +268,24 @@ class ResourceModel(Base):
         Index("ix_resources_image_review_status", "image_review_status"),
         Index("ix_resources_env_build_status", "env_build_status"),
         Index("ix_resources_format_tags", "format_tags", postgresql_using="gin"),
-        Index("ix_resources_organisms", "organisms", postgresql_using="gin"),
+        Index(
+            "ix_resources_organisms",
+            "organisms",
+            postgresql_using="gin",
+            postgresql_ops={"organisms": "jsonb_path_ops"},
+        ),
         Index("ix_resources_model_scales", "model_scales", postgresql_using="gin"),
-        Index("ix_resources_domains", "domains", postgresql_using="gin"),
+        Index(
+            "ix_resources_domains",
+            "domains",
+            postgresql_using="gin",
+            postgresql_ops={"domains": "jsonb_path_ops"},
+        ),
+        Index(
+            "ix_resources_source_alternative_identifiers",
+            "source_alternative_identifiers",
+            postgresql_using="gin",
+        ),
         # One catalogued copy per upstream model. Unapproved rows are excluded:
         # they are per-user working state, so one user's abandoned draft must not
         # bar everyone else from importing that model. A collision between two
@@ -337,60 +352,6 @@ class RunModel(Base):
     )
 
 
-# ── Filter / aggregation field maps ──────────────────────────────────
-
-_FILTER_COLUMN_MAP: dict[str, Any] = {
-    "resource_type": ResourceModel.resource_type,
-    "version_status": ResourceModel.version_status,
-    "registration_status": ResourceModel.registration_status,
-    "image_review_status": ResourceModel.image_review_status,
-    "env_build_status": ResourceModel.env_build_status,
-    "execution_type": ResourceModel.execution_type,
-    "owner": ResourceModel.owner,
-    "organization": ResourceModel.organization,
-    "license": ResourceModel.license,
-    "source_repository": ResourceModel.source_repository,
-    "source_identifier": ResourceModel.source_identifier,
-    "determinism": ResourceModel.determinism,
-    "time_dynamics": ResourceModel.time_dynamics,
-    "spatial": ResourceModel.spatial,
-    "multiscale": ResourceModel.multiscale,
-    "organisms": ResourceModel.organisms,
-    "domains": ResourceModel.domains,
-    "model_scales": ResourceModel.model_scales,
-    "format_tags": ResourceModel.format_tags,
-    "model_class": ResourceModel.model_class,
-    "formalism": ResourceModel.formalism,
-    "infectious_agents": ResourceModel.infectious_agents,
-    "health_conditions": ResourceModel.health_conditions,
-    "biological_processes": ResourceModel.biological_processes,
-    "molecular_entities": ResourceModel.molecular_entities,
-    "proteins_genes": ResourceModel.proteins_genes,
-    "created_at": ResourceModel.created_at,
-    "updated_at": ResourceModel.updated_at,
-    "date_published": ResourceModel.date_published,
-}
-
-# Which columns need `unnest` for aggregation and `overlap`/`contains` for
-# filtering. Must stay in step with the "array" entries in FILTERABLE_FIELDS —
-# see the consistency test in tests/test_search_fields.py.
-_ARRAY_FIELDS: frozenset[str] = frozenset(
-    {
-        "organisms",
-        "domains",
-        "model_scales",
-        "format_tags",
-        "model_class",
-        "formalism",
-        "infectious_agents",
-        "health_conditions",
-        "biological_processes",
-        "molecular_entities",
-        "proteins_genes",
-    }
-)
-
-
 # ── Serialization Helpers ────────────────────────────────────────────
 
 
@@ -453,6 +414,10 @@ def _ser_list(items: Any) -> list[dict[str, Any]]:
 
 def _ser_opt(obj: Any) -> dict[str, Any] | None:
     return dataclasses.asdict(obj) if obj is not None else None
+
+
+def _deser_terms(data: Any) -> list[Term]:
+    return [Term(**t) for t in data] if data else []
 
 
 def _deser_contacts(data: Any) -> list[Contact]:
@@ -544,20 +509,20 @@ def resource_to_db(resource: Resource) -> ResourceModel:
         related_resources=_ser_list(resource.related_resources),
         funding=resource.funding,
         model_scales=resource.model_scales,
-        organisms=resource.organisms,
-        domains=resource.domains,
+        organisms=_ser_list(resource.organisms),
+        domains=_ser_list(resource.domains),
         date_published=resource.date_published,
-        model_class=resource.model_class,
-        formalism=resource.formalism,
+        model_class=_ser_list(resource.model_class),
+        formalism=_ser_list(resource.formalism),
         determinism=resource.determinism,
         time_dynamics=resource.time_dynamics,
         spatial=resource.spatial,
         multiscale=resource.multiscale,
-        infectious_agents=resource.infectious_agents,
-        health_conditions=resource.health_conditions,
-        biological_processes=resource.biological_processes,
-        molecular_entities=resource.molecular_entities,
-        proteins_genes=resource.proteins_genes,
+        infectious_agents=_ser_list(resource.infectious_agents),
+        health_conditions=_ser_list(resource.health_conditions),
+        biological_processes=_ser_list(resource.biological_processes),
+        molecular_entities=_ser_list(resource.molecular_entities),
+        proteins_genes=_ser_list(resource.proteins_genes),
         format_tags=resource.format_tags,
         digest_sha256=resource.digest_sha256,
         size_bytes=resource.size_bytes,
@@ -567,6 +532,7 @@ def resource_to_db(resource: Resource) -> ResourceModel:
         source_identifier=resource.source_identifier,
         source_url=resource.source_url,
         source_revision=resource.source_revision,
+        source_alternative_identifiers=resource.source_alternative_identifiers,
         execution_type=resource.execution_type,
         execution_ref=resource.execution_ref,
         io_spec=_serialize_io_spec(resource.io_spec),
@@ -618,20 +584,20 @@ def resource_from_db(model: ResourceModel) -> Resource:
         related_resources=_deser_related(model.related_resources),
         funding=model.funding or [],
         model_scales=model.model_scales or [],
-        organisms=model.organisms or [],
-        domains=model.domains or [],
+        organisms=_deser_terms(model.organisms),
+        domains=_deser_terms(model.domains),
         date_published=model.date_published,
-        model_class=model.model_class or [],
-        formalism=model.formalism or [],
+        model_class=_deser_terms(model.model_class),
+        formalism=_deser_terms(model.formalism),
         determinism=model.determinism,
         time_dynamics=model.time_dynamics,
         spatial=model.spatial,
         multiscale=model.multiscale,
-        infectious_agents=model.infectious_agents or [],
-        health_conditions=model.health_conditions or [],
-        biological_processes=model.biological_processes or [],
-        molecular_entities=model.molecular_entities or [],
-        proteins_genes=model.proteins_genes or [],
+        infectious_agents=_deser_terms(model.infectious_agents),
+        health_conditions=_deser_terms(model.health_conditions),
+        biological_processes=_deser_terms(model.biological_processes),
+        molecular_entities=_deser_terms(model.molecular_entities),
+        proteins_genes=_deser_terms(model.proteins_genes),
         format_tags=model.format_tags or [],
         digest_sha256=model.digest_sha256,
         size_bytes=model.size_bytes,
@@ -641,6 +607,7 @@ def resource_from_db(model: ResourceModel) -> Resource:
         source_identifier=model.source_identifier,
         source_url=model.source_url,
         source_revision=model.source_revision,
+        source_alternative_identifiers=model.source_alternative_identifiers or [],
         execution_type=model.execution_type,
         execution_ref=model.execution_ref,
         io_spec=_deserialize_io_spec(model.io_spec),
@@ -718,19 +685,24 @@ def run_from_db(model: RunModel) -> Run:
 _MAX_VERSION_DEPTH = 100
 
 
-def _coerce_filter_value(value: Any, kind: str) -> Any:
-    """Parse string filter values to the correct Python type for datetime fields.
+def _has_any_label(column: Any, labels: list[str]) -> ColumnElement[bool]:
+    # false() keeps an empty label list matching nothing; a bare or_() matches everything.
+    return or_(false(), *(column.contains([{"label": label}]) for label in labels))
 
-    Postgres refuses to compare timestamptz columns against VARCHAR params.
-    Accepted formats: ISO date ("2026-04-14") or ISO datetime ("2026-04-14T00:00:00Z").
-    """
-    if kind != "datetime" or not isinstance(value, str):
-        return value
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        # Fall through and let the DB raise a useful error.
-        return value
+
+def _visibility_condition(visible_to: Visibility) -> ColumnElement[bool]:
+    conditions = [ResourceModel.registration_status == ResourceRegistrationStatus.APPROVED]
+    if visible_to.owner:
+        conditions.append(ResourceModel.owner == visible_to.owner)
+    if visible_to.registration_statuses:
+        conditions.append(
+            ResourceModel.registration_status.in_(list(visible_to.registration_statuses))
+        )
+    if visible_to.image_review_statuses:
+        conditions.append(
+            ResourceModel.image_review_status.in_(list(visible_to.image_review_statuses))
+        )
+    return or_(*conditions)
 
 
 class PostgresRegistry:
@@ -773,6 +745,7 @@ class PostgresRegistry:
     def find_resources(
         self,
         *,
+        ids: list[str] | None = None,
         resource_type: ResourceType | None = None,
         tags: list[str] | None = None,
         owner: str | None = None,
@@ -781,176 +754,70 @@ class PostgresRegistry:
         scales: list[str] | None = None,
         domains: list[str] | None = None,
         version_status: ResourceVersionStatus | None = None,
+        registration_status: ResourceRegistrationStatus | None = None,
+        image_review_status: ImageReviewStatus | None = None,
         date_published_after: date | None = None,
         date_published_before: date | None = None,
         source_repository: str | None = None,
         source_identifiers: list[str] | None = None,
-    ) -> list[Resource]:
-        stmt = select(ResourceModel)
+        visible_to: Visibility | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> ResourcePage:
+        conditions: list[ColumnElement[bool]] = []
+        if ids is not None:
+            conditions.append(ResourceModel.id.in_(ids))
         if resource_type is not None:
-            stmt = stmt.where(ResourceModel.resource_type == resource_type)
+            conditions.append(ResourceModel.resource_type == resource_type)
         if tags is not None:
             # Resource must contain ALL requested tags (@> operator)
-            stmt = stmt.where(ResourceModel.format_tags.contains(tags))
+            conditions.append(ResourceModel.format_tags.contains(tags))
         if owner is not None:
-            stmt = stmt.where(ResourceModel.owner == owner)
+            conditions.append(ResourceModel.owner == owner)
         if name_contains is not None:
-            stmt = stmt.where(ResourceModel.name.ilike(f"%{name_contains}%"))
+            conditions.append(ResourceModel.name.ilike(f"%{name_contains}%"))
         if organisms is not None:
-            # Resource must share at least one organism (&& operator)
-            stmt = stmt.where(ResourceModel.organisms.overlap(organisms))
+            conditions.append(_has_any_label(ResourceModel.organisms, organisms))
         if scales is not None:
-            stmt = stmt.where(ResourceModel.model_scales.overlap(scales))
+            conditions.append(ResourceModel.model_scales.overlap(scales))
         if domains is not None:
-            stmt = stmt.where(ResourceModel.domains.overlap(domains))
+            conditions.append(_has_any_label(ResourceModel.domains, domains))
         if version_status is not None:
-            stmt = stmt.where(ResourceModel.version_status == version_status)
+            conditions.append(ResourceModel.version_status == version_status)
+        if registration_status is not None:
+            conditions.append(ResourceModel.registration_status == registration_status)
+        if image_review_status is not None:
+            conditions.append(ResourceModel.image_review_status == image_review_status)
         if date_published_after is not None:
-            stmt = stmt.where(ResourceModel.date_published >= date_published_after)
+            conditions.append(ResourceModel.date_published >= date_published_after)
         if date_published_before is not None:
-            stmt = stmt.where(ResourceModel.date_published <= date_published_before)
+            conditions.append(ResourceModel.date_published <= date_published_before)
         if source_repository is not None:
-            stmt = stmt.where(ResourceModel.source_repository == source_repository)
+            conditions.append(ResourceModel.source_repository == source_repository)
         if source_identifiers is not None:
-            stmt = stmt.where(ResourceModel.source_identifier.in_(source_identifiers))
-        results = self._session.execute(stmt).scalars().all()
-        return [resource_from_db(m) for m in results]
+            conditions.append(
+                or_(
+                    ResourceModel.source_identifier.in_(source_identifiers),
+                    ResourceModel.source_alternative_identifiers.overlap(source_identifiers),
+                )
+            )
+        if visible_to is not None:
+            conditions.append(_visibility_condition(visible_to))
 
-    # ── Full-text search with filters & aggregations ──────────────────
-
-    def search_resources(self, query: SearchQuery) -> SearchResult:
-        """Execute a full-text search with structured filters and aggregations.
-
-        This method is Postgres-specific (tsvector, unnest) and is NOT part
-        of the generic Registry protocol.
-        """
-        from mism_registry.search import AGGREGATABLE_FIELDS, AggBucket
-
-        # -- Build shared WHERE conditions --------------------------------
-        conditions = self._build_filter_conditions(query.filters)
-
-        ts_query = None
-        if query.text:
-            ts_query = func.plainto_tsquery("english", query.text)
-            conditions.append(ResourceModel.search_vector.op("@@")(ts_query))
-
-        # -- Main query: paginated results --------------------------------
-        stmt = select(ResourceModel)
-        if ts_query is not None:
-            rank = func.ts_rank_cd(ResourceModel.search_vector, ts_query)
-            stmt = stmt.add_columns(rank.label("score"))
-
-        for cond in conditions:
-            stmt = stmt.where(cond)
-
-        # Sorting
-        if query.sort_field == "_score" and ts_query is not None:
-            stmt = stmt.order_by(literal_column("score").desc())
-        elif query.sort_field == "_score":
-            # No text query — fall back to created_at
-            stmt = stmt.order_by(ResourceModel.created_at.desc())
-        else:
-            col = getattr(ResourceModel, query.sort_field, ResourceModel.created_at)
-            if query.sort_order == "asc":
-                stmt = stmt.order_by(col.asc())
-            else:
-                stmt = stmt.order_by(col.desc())
-
-        stmt = stmt.limit(query.limit).offset(query.offset)
-        rows = self._session.execute(stmt).all()
-
-        if ts_query is not None:
-            resources = [resource_from_db(row[0]) for row in rows]
-            scores: list[float] | None = [float(row[1]) for row in rows]
-        else:
-            resources = [resource_from_db(row[0]) for row in rows]
-            scores = None
-
-        # -- Total count --------------------------------------------------
-        count_stmt = select(func.count()).select_from(ResourceModel)
-        for cond in conditions:
-            count_stmt = count_stmt.where(cond)
-        total: int = self._session.execute(count_stmt).scalar_one()
-
-        # -- Aggregations -------------------------------------------------
-        aggs: dict[str, list[AggBucket]] = {}
-        for field_name in query.agg_fields:
-            if field_name not in AGGREGATABLE_FIELDS:
-                continue
-            aggs[field_name] = self._run_aggregation(field_name, conditions)
-
-        return SearchResult(
-            total=total,
-            resources=resources,
-            scores=scores,
-            aggs=aggs,
+        stmt = (
+            select(ResourceModel)
+            .where(*conditions)
+            .order_by(ResourceModel.created_at.desc(), ResourceModel.id.desc())
+            .offset(offset)
+            .limit(limit)
         )
-
-    def _build_filter_conditions(self, filters: tuple) -> list:
-        """Convert FieldFilter tuples into SQLAlchemy WHERE conditions."""
-        from mism_registry.search import FILTERABLE_FIELDS
-
-        conditions: list = []
-        for f in filters:
-            col = _FILTER_COLUMN_MAP.get(f.field)
-            if col is None:
-                continue
-
-            field_kind = FILTERABLE_FIELDS.get(f.field, ("scalar", frozenset()))[0]
-            value = _coerce_filter_value(f.value, field_kind)
-
-            if f.op == "eq":
-                conditions.append(col == value)
-            elif f.op == "in":
-                val = value if isinstance(value, list) else [value]
-                conditions.append(col.in_(val))
-            elif f.op == "overlap":
-                val = value if isinstance(value, list) else [value]
-                conditions.append(col.overlap(val))
-            elif f.op == "contains":
-                val = value if isinstance(value, list) else [value]
-                conditions.append(col.contains(val))
-            elif f.op == "gte":
-                conditions.append(col >= value)
-            elif f.op == "lte":
-                conditions.append(col <= value)
-        return conditions
-
-    def _run_aggregation(self, field_name: str, conditions: list) -> list:
-        """Run a single aggregation query for a field."""
-        from mism_registry.search import AggBucket
-
-        col = _FILTER_COLUMN_MAP.get(field_name)
-        if col is None:
-            return []
-
-        # Array fields need unnest; scalar fields use GROUP BY directly
-        if field_name in _ARRAY_FIELDS:
-            val = func.unnest(col).label("val")
-            agg_stmt = select(val, func.count().label("cnt")).select_from(ResourceModel)
-            for cond in conditions:
-                agg_stmt = agg_stmt.where(cond)
-            agg_stmt = agg_stmt.group_by(literal_column("val")).order_by(
-                literal_column("cnt").desc()
-            )
-        else:
-            agg_stmt = select(col.label("val"), func.count().label("cnt")).select_from(
-                ResourceModel
-            )
-            for cond in conditions:
-                agg_stmt = agg_stmt.where(cond)
-            agg_stmt = agg_stmt.group_by(col).order_by(literal_column("cnt").desc())
-
-        rows = self._session.execute(agg_stmt).all()
-        buckets = []
-        for row in rows:
-            if row.val is None:
-                continue
-            # Enum columns return Python enum instances — use .value for the string
-            val = row.val
-            key = val.value if hasattr(val, "value") else str(val)
-            buckets.append(AggBucket(key=key, count=row.cnt))
-        return buckets
+        resources = [resource_from_db(m) for m in self._session.execute(stmt).scalars()]
+        if limit is None:
+            return ResourcePage(total=len(resources), resources=resources)
+        count_stmt = select(func.count()).select_from(ResourceModel).where(*conditions)
+        return ResourcePage(
+            total=self._session.execute(count_stmt).scalar_one(), resources=resources
+        )
 
     def update_resource(self, resource: Resource) -> Resource:
         model = self._session.get(ResourceModel, resource.id)
@@ -977,20 +844,20 @@ class PostgresRegistry:
         model.related_resources = _ser_list(resource.related_resources)
         model.funding = resource.funding
         model.model_scales = resource.model_scales
-        model.organisms = resource.organisms
-        model.domains = resource.domains
+        model.organisms = _ser_list(resource.organisms)
+        model.domains = _ser_list(resource.domains)
         model.date_published = resource.date_published
-        model.model_class = resource.model_class
-        model.formalism = resource.formalism
+        model.model_class = _ser_list(resource.model_class)
+        model.formalism = _ser_list(resource.formalism)
         model.determinism = resource.determinism
         model.time_dynamics = resource.time_dynamics
         model.spatial = resource.spatial
         model.multiscale = resource.multiscale
-        model.infectious_agents = resource.infectious_agents
-        model.health_conditions = resource.health_conditions
-        model.biological_processes = resource.biological_processes
-        model.molecular_entities = resource.molecular_entities
-        model.proteins_genes = resource.proteins_genes
+        model.infectious_agents = _ser_list(resource.infectious_agents)
+        model.health_conditions = _ser_list(resource.health_conditions)
+        model.biological_processes = _ser_list(resource.biological_processes)
+        model.molecular_entities = _ser_list(resource.molecular_entities)
+        model.proteins_genes = _ser_list(resource.proteins_genes)
         model.format_tags = resource.format_tags
         model.digest_sha256 = resource.digest_sha256
         model.size_bytes = resource.size_bytes
@@ -1000,6 +867,7 @@ class PostgresRegistry:
         model.source_identifier = resource.source_identifier
         model.source_url = resource.source_url
         model.source_revision = resource.source_revision
+        model.source_alternative_identifiers = resource.source_alternative_identifiers
         model.execution_type = resource.execution_type
         model.execution_ref = resource.execution_ref
         model.io_spec = _serialize_io_spec(resource.io_spec)

@@ -38,6 +38,7 @@ from mism_registry import (
     Resource,
     ResourceType,
     RunEnvironment,
+    Term,
     register_dataset,
     register_model,
     prepare_run,
@@ -74,9 +75,9 @@ dataset = register_dataset(
     ],
     funding=["NIAID U19 AI123456"],
     # Scientific context
-    organisms=["SARS-CoV-2"],
+    organisms=[Term("SARS-CoV-2")],
     model_scales=["molecular"],
-    domains=["structural-biology", "immunology"],
+    domains=[Term("structural-biology"), Term("immunology")],
 )
 ```
 
@@ -102,7 +103,7 @@ model = register_model(
             "properties": {"mutation_threshold": {"type": "number"}},
         },
     ),
-    organisms=["SARS-CoV-2", "Homo sapiens"],
+    organisms=[Term("SARS-CoV-2"), Term("Homo sapiens")],
 )
 ```
 
@@ -112,9 +113,13 @@ Available execution types: `DOCKER`, `CONDA`, `PIP`, `PYTHON`, `R`, `BINARY`,
 
 ### Run a Model
 
-`prepare_run` validates that the model exists and is active, all inputs exist
-and are active, and (if the model has an IOSpec) that input tags satisfy the
-declared requirements.
+`prepare_run` validates that the model exists and passes `check_runnable`, all
+inputs exist and are active, and (if the model has an IOSpec) that input tags
+satisfy the declared requirements. `check_runnable` raises `ValidationError` at
+the first failing gate: the resource must be a model or tool, `ACTIVE`, have an
+`execution_type` and `env_build_status` `RUNNABLE`, be `APPROVED`, and, if it
+ships a container recipe, have `image_review_status` `IMAGE_APPROVED`.
+`is_runnable` returns the same verdict as a bool.
 
 ```python
 run = prepare_run(
@@ -201,12 +206,12 @@ dependents = get_dependents(registry, dataset.id)
 from mism_registry import find_resources, find_runs, ResourceType
 
 # Type + tag filter
-datasets = find_resources(registry, resource_type=ResourceType.DATASET, tags=["fasta"])
+datasets = find_resources(registry, resource_type=ResourceType.DATASET, tags=["fasta"]).resources
 
-# Scientific filters
-sars = find_resources(registry, organisms=["SARS-CoV-2"])
-molecular = find_resources(registry, scales=["molecular"])
-imm = find_resources(registry, domains=["immunology"])
+# Scientific filters (organisms/domains take Term labels)
+sars = find_resources(registry, organisms=["SARS-CoV-2"]).resources
+molecular = find_resources(registry, scales=["molecular"]).resources
+imm = find_resources(registry, domains=["immunology"]).resources
 
 # Substring + combined (AND logic)
 results = find_resources(
@@ -216,7 +221,12 @@ results = find_resources(
     organisms=["SARS-CoV-2"],
     name_contains="spike",
     owner="team-alpha@niaid.nih.gov",
-)
+).resources
+
+# One page, newest first
+page = find_resources(registry, resource_type=ResourceType.DATASET, limit=25, offset=0)
+# page.total       → int (every match; without a limit, len(page.resources))
+# page.resources   → list[Resource]
 
 # Runs by model
 runs = find_runs(registry, model_id=model.id)
@@ -242,39 +252,6 @@ summary = get_model_run_details(registry, model_id=model.id)
 failed = get_model_run_details(registry, model_id=model.id, status=RunStatus.FAILED)
 ```
 
-### Full-Text Search (Postgres backend)
-
-The Postgres backend supports full-text search with field filters and
-aggregations. The in-memory backend does **not** implement this — use
-`find_resources` instead.
-
-```python
-from mism_registry import FieldFilter, SearchQuery
-from mism_registry.backends import PostgresRegistry
-
-query = SearchQuery(
-    text="spike protein",
-    filters=(
-        FieldFilter(field="resource_type", op="eq", value="dataset"),
-        FieldFilter(field="organisms", op="overlap", value=["SARS-CoV-2"]),
-        FieldFilter(field="created_at", op="gte", value="2025-01-01T00:00:00Z"),
-    ),
-    agg_fields=("organisms", "format_tags"),
-    sort_field="_score",
-    sort_order="desc",
-    limit=25,
-    offset=0,
-)
-result = registry.search_resources(query)
-# result.total       → int
-# result.resources   → list[Resource]
-# result.scores      → list[float] | None
-# result.aggs        → dict[str, list[AggBucket]]
-```
-
-`FILTERABLE_FIELDS` and `AGGREGATABLE_FIELDS` enumerate which fields the
-service layer should permit; consume them when building API validators.
-
 ## Core Concepts
 
 ### Entities
@@ -285,6 +262,7 @@ service layer should permit; consume them when building API validators.
 | **Run** | One execution of a model. Records inputs, outputs, parameters, environment, status, timestamps, error message, log URI. |
 | **IOSpec / IOSlot** | Optional declaration of a model's expected inputs and outputs, plus a JSON-Schema `parameters_schema` (descriptive). Used for tag-based compatibility checks. |
 | **RunEnvironment** | Where and how a run executed: platform, container URI/digest, conda env, hardware, plus a free-form `extra` dict. |
+| **Term** | Frozen value object: `label`, `curie` (`None` when unknown). Element type of the vocabulary fields (`organisms`, `domains`, `model_class`, `formalism`, and the Biology fields). |
 | **Author** | Frozen value object: `name`, `orcid`, `affiliation`, `role`. |
 | **Contact** | Frozen value object: `name`, `role`, `email`, `affiliation`. Who to reach *now* (vs. `Author` = who wrote it). |
 | **Publication** | Frozen value object: `title`, `doi`, `pmid`, `url`, `citation`. |
@@ -317,21 +295,21 @@ supported but not pushed.
 | | `publications` | optional | List of `Publication`. |
 | | `related_resources` | optional | List of `RelatedResource` (derived-from / version-of links). |
 | | `funding` | recommended | Grant numbers / acknowledgments (`list[str]`). |
-| Scientific | `organisms` | recommended | e.g., `SARS-CoV-2`, `Homo sapiens` (schema.md `biology.species`). |
+| Scientific | `organisms` | recommended | `list[Term]`, labels e.g. `SARS-CoV-2`, `Homo sapiens` (schema.md `biology.species`). |
 | | `model_scales` | recommended | `molecular`, `cellular`, `tissue`, `organ`, `organism`, `population`. |
-| | `domains` | optional | `structural-biology`, `immunology`, etc. (schema.md `biology.topic_category`). |
+| | `domains` | optional | `list[Term]`, labels e.g. `structural-biology`, `immunology` (schema.md `biology.topic_category`). |
 | | `date_published` | optional | When first made available externally (distinct from `created_at`). |
-| Model characterization | `model_class` | optional | MAMO labels, e.g. `agent-based model`. Value-only (ontology IRIs dropped). |
-| | `formalism` | optional | MAMO/KISAO labels, e.g. `ODE`, `stochastic`. |
+| Model characterization | `model_class` | optional | `list[Term]` (MAMO), labels e.g. `agent-based model`. |
+| | `formalism` | optional | `list[Term]` (MAMO/KISAO), labels e.g. `ODE`, `stochastic`. |
 | | `determinism` | optional | `deterministic`, `stochastic`, `hybrid`, `unknown` (default). |
 | | `time_dynamics` | optional | `continuous`, `discrete`, `event-driven`, `static`, `unknown`. |
 | | `spatial` | optional | `non-spatial`, `well-mixed`, `1D`…`3D`, `lattice`, `unknown`. |
 | | `multiscale` | optional | `bool \| None`. |
-| Biology | `infectious_agents` | optional | Pathogen(s) of study. |
-| | `health_conditions` | optional | Disease / clinical indication (MONDO/HPO/DOID labels). |
-| | `biological_processes` | optional | GO labels. |
-| | `molecular_entities` | optional | ChEBI labels (small molecules, ions, drugs). |
-| | `proteins_genes` | optional | Free-text protein/gene names. |
+| Biology | `infectious_agents` | optional | `list[Term]`. Pathogen(s) of study. |
+| | `health_conditions` | optional | `list[Term]`. Disease / clinical indication (MONDO/HPO/DOID). |
+| | `biological_processes` | optional | `list[Term]` (GO). |
+| | `molecular_entities` | optional | `list[Term]` (ChEBI: small molecules, ions, drugs). |
+| | `proteins_genes` | optional | `list[Term]`. Protein/gene names. |
 | Location & integrity | `location_uri` | required | iRODS path, `s3://`, `git+https://`, HF slug, etc. |
 | | `format_tags` | recommended | Auto-normalized: lowercased, stripped, deduped, sorted. |
 | | `digest_sha256`, `size_bytes` | optional | Populated automatically on iRODS ingest when available. |
@@ -454,11 +432,12 @@ forward to the current `ACTIVE` version.
 A production-ready Postgres backend ships as an optional extra, built on
 SQLAlchemy 2.0 + Alembic. JSON/JSONB columns hold nested structures
 (authors, contacts, publications, related_resources, IOSpec, dependencies,
-containers, compute, entry_points, tests, io, RunEnvironment, metadata);
-array columns hold tag-shaped fields (`format_tags`, `organisms`,
-`model_scales`, `domains`, `model_class`, `formalism`, `infectious_agents`,
-`health_conditions`, `biological_processes`, `molecular_entities`,
-`proteins_genes`, `input_resource_ids`).
+containers, compute, entry_points, tests, io, RunEnvironment, metadata) and
+the `Term` lists (`organisms`, `domains`, `model_class`, `formalism`,
+`infectious_agents`, `health_conditions`, `biological_processes`,
+`molecular_entities`, `proteins_genes`, each as `[{label, curie}]`); array
+columns hold tag-shaped fields (`format_tags`, `model_scales`,
+`source_alternative_identifiers`, `input_resource_ids`).
 
 ### Install
 
@@ -520,7 +499,7 @@ plugs in unchanged.
 
 ```python
 from datetime import date
-from mism_registry import Registry, Resource, Run, RunStatus
+from mism_registry import Registry, Resource, ResourcePage, Run, RunStatus, Visibility
 from mism_registry.run_detail import ModelRunSummary
 
 class MyCustomRegistry:
@@ -530,11 +509,15 @@ class MyCustomRegistry:
     def get_resource(self, resource_id: str) -> Resource: ...
     def find_resources(
         self, *,
-        resource_type=None, tags=None, owner=None, name_contains=None,
+        ids=None, resource_type=None, tags=None, owner=None, name_contains=None,
         organisms=None, scales=None, domains=None, version_status=None,
+        registration_status=None, image_review_status=None,
         date_published_after: date | None = None,
         date_published_before: date | None = None,
-    ) -> list[Resource]: ...
+        source_repository=None, source_identifiers=None,
+        visible_to: Visibility | None = None,
+        limit: int | None = None, offset: int = 0,
+    ) -> ResourcePage: ...
     def update_resource(self, resource: Resource) -> Resource: ...
     def create_run(self, run: Run) -> Run: ...
     def get_run(self, run_id: str) -> Run: ...
@@ -548,10 +531,6 @@ class MyCustomRegistry:
     def get_latest_version(self, resource_id: str) -> Resource | None: ...
     def get_version_history(self, resource_id: str) -> list[Resource]: ...
 ```
-
-`search_resources(SearchQuery) -> SearchResult` is **optional** — only the
-Postgres backend currently implements full-text search. The service layer
-should detect backend type and route accordingly.
 
 ## Error Handling
 
@@ -597,7 +576,8 @@ A small set of opinions you should know if you build on top of this layer:
   informational.
 - **Annotation ingestion is downstream.** Section A/B/C fields mirror the
   biomodel-annotator *annotation package* (value/source/confidence + ontology
-  IRIs), but the DAL stores **values only** and takes no YAML dependency.
+  IRIs), but the DAL stores **values only** (vocabulary values as `Term`s,
+  keeping the CURIE) and takes no YAML dependency.
   Parsing an annotation package into a `Resource` belongs to the discovery
   API, not this layer. `scripts/align_annotation.py` is a non-packaged
   reference probe showing that mapping, not library API.
@@ -670,7 +650,7 @@ honest — move items out of TODO as they ship.
       is the workaround.
 - [x] **`infectiousAgent` / `species`** — resolved. `organisms` holds
       `biology.species`; `infectious_agents` is a distinct snake_case field
-      (schema.md alignment). Value-only labels; ontology IRIs not stored yet.
+      (schema.md alignment). Stored as `Term`s: label plus CURIE when known.
 - [ ] **Tag normalization for non-`format_tags` arrays** — `organisms`,
       `model_scales`, `domains` are stored as-given. Lowercase / strip
       / dedupe to match `format_tags` semantics, **or** explicitly document
@@ -710,10 +690,6 @@ wired up. The following are **not yet shipped**:
 
 ### Operations / API surface
 
-- [ ] **`search_resources` on `InMemoryRegistry`** — currently only
-      `PostgresRegistry` implements it. A naive in-memory implementation
-      (substring + filter, no ranking) would let tests exercise the search
-      path without spinning up Postgres.
 - [ ] **Run groups / Workflow Run** — lightweight umbrella that groups
       multiple `Run`s. Currently a multi-stage pipeline is just an implicit
       chain through input/output IDs.

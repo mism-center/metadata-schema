@@ -11,12 +11,14 @@ from mism_registry import (
     ResourceVersionStatus,
     Run,
     RunStatus,
+    Term,
 )
 from mism_registry.errors import (
     DuplicateResourceError,
     ResourceNotFoundError,
     RunNotFoundError,
 )
+from tests.find_resources_contract import FindResourcesContract
 
 
 class TestResourceCRUD:
@@ -62,6 +64,36 @@ class TestResourceCRUD:
         with pytest.raises(ResourceNotFoundError):
             registry.update_resource(r)
 
+    def test_terms_and_alternative_identifiers_round_trip(self, registry: InMemoryRegistry):
+        terms = {
+            field: [Term(f"{field} label", f"X:{field}"), Term(f"{field} bare")]
+            for field in (
+                "organisms",
+                "domains",
+                "model_class",
+                "formalism",
+                "infectious_agents",
+                "health_conditions",
+                "biological_processes",
+                "molecular_entities",
+                "proteins_genes",
+            )
+        }
+        r = Resource(
+            name="model",
+            resource_type=ResourceType.MODEL,
+            location_uri="s3://x",
+            source_alternative_identifiers=["BIOMD0000000732"],
+            **terms,
+        )
+        registry.register_resource(r)
+        assert registry.get_resource(r.id) == r
+
+        r.organisms = [Term("Mus musculus", "NCBITaxon:10090")]
+        r.source_alternative_identifiers = ["BIOMD0000000733"]
+        registry.update_resource(r)
+        assert registry.get_resource(r.id) == r
+
 
 class TestFindResources:
     def _register(self, registry, **kwargs):
@@ -81,26 +113,26 @@ class TestFindResources:
             resource_type=ResourceType.MODEL,
             location_uri="s3://y",
         )
-        results = registry.find_resources(resource_type=ResourceType.DATASET)
+        results = registry.find_resources(resource_type=ResourceType.DATASET).resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
     def test_find_by_tags(self, registry: InMemoryRegistry):
         self._register(registry, name="d1", format_tags=["csv", "timeseries"])
         self._register(registry, name="d2", format_tags=["fasta"], location_uri="s3://y")
-        results = registry.find_resources(tags=["csv"])
+        results = registry.find_resources(tags=["csv"]).resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
     def test_find_by_tags_subset(self, registry: InMemoryRegistry):
         self._register(registry, name="d1", format_tags=["csv", "timeseries", "extra"])
-        results = registry.find_resources(tags=["csv", "timeseries"])
+        results = registry.find_resources(tags=["csv", "timeseries"]).resources
         assert len(results) == 1
 
     def test_find_by_owner(self, registry: InMemoryRegistry):
         self._register(registry, name="d1", owner="alice")
         self._register(registry, name="d2", owner="bob", location_uri="s3://y")
-        results = registry.find_resources(owner="alice")
+        results = registry.find_resources(owner="alice").resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
@@ -115,48 +147,48 @@ class TestFindResources:
         results = registry.find_resources(
             source_repository="biomodels",
             source_identifiers=["BIOMD0000000732"],
-        )
+        ).resources
         assert len(results) == 1
         assert results[0].name == "imported"
 
     def test_find_by_source_is_case_sensitive(self, registry: InMemoryRegistry):
         """Matches the Postgres backend's `==` / `IN`, unlike the vocabulary filters."""
         self._register(registry, name="imported", source_identifier="BIOMD0000000732")
-        assert registry.find_resources(source_identifiers=["biomd0000000732"]) == []
+        assert registry.find_resources(source_identifiers=["biomd0000000732"]).resources == []
 
     def test_find_by_source_repository_excludes_uploads(self, registry: InMemoryRegistry):
         self._register(registry, name="uploaded")
-        assert registry.find_resources(source_repository="biomodels") == []
+        assert registry.find_resources(source_repository="biomodels").resources == []
 
     def test_find_by_empty_source_identifiers(self, registry: InMemoryRegistry):
         self._register(registry, name="imported", source_identifier="BIOMD0000000732")
-        assert registry.find_resources(source_identifiers=[]) == []
+        assert registry.find_resources(source_identifiers=[]).resources == []
 
     def test_find_by_name_contains(self, registry: InMemoryRegistry):
         self._register(registry, name="SARS-CoV-2 Spike Data")
         self._register(registry, name="Influenza Data", location_uri="s3://y")
-        results = registry.find_resources(name_contains="spike")
+        results = registry.find_resources(name_contains="spike").resources
         assert len(results) == 1
         assert "Spike" in results[0].name
 
     def test_find_by_organisms(self, registry: InMemoryRegistry):
-        self._register(registry, name="d1", organisms=["SARS-CoV-2", "Homo sapiens"])
-        self._register(registry, name="d2", organisms=["HIV-1"], location_uri="s3://y")
-        results = registry.find_resources(organisms=["SARS-CoV-2"])
+        self._register(registry, name="d1", organisms=[Term("SARS-CoV-2"), Term("Homo sapiens")])
+        self._register(registry, name="d2", organisms=[Term("HIV-1")], location_uri="s3://y")
+        results = registry.find_resources(organisms=["SARS-CoV-2"]).resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
     def test_find_by_scales(self, registry: InMemoryRegistry):
         self._register(registry, name="d1", model_scales=["molecular", "cellular"])
         self._register(registry, name="d2", model_scales=["population"], location_uri="s3://y")
-        results = registry.find_resources(scales=["molecular"])
+        results = registry.find_resources(scales=["molecular"]).resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
     def test_find_by_domains(self, registry: InMemoryRegistry):
-        self._register(registry, name="d1", domains=["virology", "immunology"])
-        self._register(registry, name="d2", domains=["oncology"], location_uri="s3://y")
-        results = registry.find_resources(domains=["virology"])
+        self._register(registry, name="d1", domains=[Term("virology"), Term("immunology")])
+        self._register(registry, name="d2", domains=[Term("oncology")], location_uri="s3://y")
+        results = registry.find_resources(domains=["virology"]).resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
@@ -165,7 +197,7 @@ class TestFindResources:
         r2 = self._register(registry, name="archived", location_uri="s3://y")
         r2.version_status = ResourceVersionStatus.ARCHIVED
         registry.update_resource(r2)
-        results = registry.find_resources(version_status=ResourceVersionStatus.ACTIVE)
+        results = registry.find_resources(version_status=ResourceVersionStatus.ACTIVE).resources
         assert len(results) == 1
         assert results[0].name == "active"
 
@@ -174,7 +206,7 @@ class TestFindResources:
         self._register(
             registry, name="new", date_published=date(2024, 6, 15), location_uri="s3://y"
         )
-        results = registry.find_resources(date_published_after=date(2023, 1, 1))
+        results = registry.find_resources(date_published_after=date(2023, 1, 1)).resources
         assert len(results) == 1
         assert results[0].name == "new"
 
@@ -183,7 +215,7 @@ class TestFindResources:
         self._register(
             registry, name="new", date_published=date(2024, 6, 15), location_uri="s3://y"
         )
-        results = registry.find_resources(date_published_before=date(2021, 1, 1))
+        results = registry.find_resources(date_published_before=date(2021, 1, 1)).resources
         assert len(results) == 1
         assert results[0].name == "old"
 
@@ -198,7 +230,7 @@ class TestFindResources:
         results = registry.find_resources(
             date_published_after=date(2021, 1, 1),
             date_published_before=date(2023, 12, 31),
-        )
+        ).resources
         assert len(results) == 1
         assert results[0].name == "mid"
 
@@ -220,20 +252,26 @@ class TestFindResources:
         )
         results = registry.find_resources(
             resource_type=ResourceType.DATASET, tags=["csv"], owner="alice"
-        )
+        ).resources
         assert len(results) == 1
         assert results[0].name == "d1"
 
     def test_find_no_matches(self, registry: InMemoryRegistry):
         self._register(registry, name="d1")
-        results = registry.find_resources(owner="nobody")
+        results = registry.find_resources(owner="nobody").resources
         assert results == []
 
     def test_find_all(self, registry: InMemoryRegistry):
         self._register(registry, name="d1")
         self._register(registry, name="d2", location_uri="s3://y")
-        results = registry.find_resources()
+        results = registry.find_resources().resources
         assert len(results) == 2
+
+
+class TestFindResourcesContract(FindResourcesContract):
+    @pytest.fixture()
+    def reg(self) -> InMemoryRegistry:
+        return InMemoryRegistry()
 
 
 class TestRunCRUD:

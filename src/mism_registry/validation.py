@@ -96,6 +96,27 @@ def validate_image_approved_if_shipped(resource: Resource) -> None:
         )
 
 
+def check_runnable(resource: Resource) -> None:
+    """Raise ValidationError at the first gate that keeps ``resource`` from running."""
+    if resource.resource_type not in (ResourceType.MODEL, ResourceType.TOOL):
+        raise ValidationError(
+            f"Resource '{resource.id}' is a {resource.resource_type.value}, not a model or tool"
+        )
+    validate_resource_is_active(resource)
+    validate_resource_is_executable(resource)
+    validate_registration_approved(resource)
+    validate_image_approved_if_shipped(resource)
+
+
+def is_runnable(resource: Resource) -> bool:
+    """Whether ``resource`` passes every gate in :func:`check_runnable`."""
+    try:
+        check_runnable(resource)
+    except ValidationError:
+        return False
+    return True
+
+
 def validate_run_arguments(entry_point: EntryPoint, arguments: dict[str, object]) -> None:
     """Validate caller-supplied argument values against an entry point's
     declared Arguments. Injection defense: the caller supplies only VALUES

@@ -23,6 +23,9 @@ class TestPublicAPI:
         assert mism_registry.RunStatus.REGISTERED is not None
 
     def test_all_types_importable(self):
+        assert mism_registry.Term is not None
+        assert mism_registry.Visibility is not None
+        assert mism_registry.ResourcePage is not None
         assert mism_registry.Author is not None
         assert mism_registry.Publication is not None
         assert mism_registry.IOSlot is not None
@@ -60,6 +63,8 @@ class TestPublicAPI:
             "get_latest_version",
             "get_version_history",
             "get_model_run_details",
+            "check_runnable",
+            "is_runnable",
         ]
         for op in ops:
             assert callable(getattr(mism_registry, op)), f"{op} is not callable"
