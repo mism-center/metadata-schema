@@ -163,12 +163,27 @@ class Argument:
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Verification:
+    """What a build agent found when it ran an entry point.
+
+    Status lives here, never in `EntryPoint.purpose`: prose such as "not yet
+    validated" goes stale the moment the entry is run, and a consumer cannot
+    tell it apart from a description.
+    """
+
+    status: str  # "verified" | "weak" | "failed" | "skipped"
+    note: str = ""  # failure class or skip reason; the values a verified run used
+    job_id: str = ""  # the build job that produced this result
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class EntryPoint:
     """One invocable command (schema.md execution.entry_points)."""
 
     command: str
     purpose: str = ""
     arguments: tuple[Argument, ...] = ()
+    verification: Verification | None = None  # None = never run by a build agent
 
     def __post_init__(self) -> None:
         if not self.command.strip():

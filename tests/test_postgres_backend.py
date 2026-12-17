@@ -91,6 +91,25 @@ def pg_registry(pg_session):
     return PostgresRegistry(pg_session)
 
 
+def test_entry_point_verification_json_round_trip():
+    """The JSONB shape, without a database: `verification` survives
+    serialize -> deserialize, and a row written before it existed reads as None."""
+    from mism_registry.backends.postgres import _deser_entry_points, _ser_list
+    from mism_registry.types import Argument, EntryPoint, Verification
+
+    eps = [
+        EntryPoint(
+            command="python -c 'x' m.xml <END_TIME>",
+            arguments=(Argument(name="END_TIME", default="10", position=1),),
+            verification=Verification(status="verified", note="ran with END_TIME=10", job_id="j1"),
+        ),
+        EntryPoint(command="python plot.py"),
+    ]
+    assert _deser_entry_points(_ser_list(eps)) == eps
+    legacy = [{"command": "python run.py", "purpose": "", "arguments": []}]
+    assert _deser_entry_points(legacy)[0].verification is None
+
+
 # ── Helpers ──────────────────────────────────────────────────────────
 
 
@@ -217,6 +236,7 @@ class TestRegisterAndRetrieve:
             Parameter,
             RelatedResource,
             TestSpec,
+            Verification,
         )
 
         r = _make_model(
@@ -249,7 +269,12 @@ class TestRegisterAndRetrieve:
                     command="python run.py",
                     purpose="main",
                     arguments=(Argument(name="--dur", default=10.0),),
-                )
+                    verification=Verification(
+                        status="verified", note="ran with --dur=10", job_id="j1"
+                    ),
+                ),
+                # never run by a build agent: verification stays None through the round-trip
+                EntryPoint(command="python plot.py"),
             ],
             tests=TestSpec(framework="pytest", invocation="pytest tests/"),
             io=IODetail(
