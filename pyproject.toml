@@ -8,7 +8,7 @@ artifacts = ["src/mism_registry/backends/migrations/*.mako"]
 
 [project]
 name = "mism-registry"
-version = "1.0.0"
+version = "1.1.0"
 description = "FAIR-ready metadata registry for the MISM ecosystem"
 readme = "README.md"
 license = {text = "MIT"}
