@@ -87,6 +87,7 @@ from mism_registry.types import (
     RelatedResource,
     RunEnvironment,
     TestSpec,
+    Verification,
 )
 
 # ── SQLAlchemy Base ──────────────────────────────────────────────────
@@ -485,6 +486,8 @@ def _deser_entry_points(data: Any) -> list[EntryPoint]:
             command=e["command"],
             purpose=e.get("purpose", ""),
             arguments=tuple(_deser_argument(a) for a in e.get("arguments", [])),
+            # Absent on rows written before verification existed: None, not an error.
+            verification=Verification(**e["verification"]) if e.get("verification") else None,
         )
         for e in data
     ]
